@@ -913,6 +913,12 @@ mod tests {
         let gpg = Gpg::new(&cfg.gpg.binary);
         let mut a = App::new(cfg, gpg);
         a.flash = None;
+        // Never touch the real clipboard (or the test's stdout) from tests.
+        a.clipboard = Backend::Command {
+            program: "cat".into(),
+            args: vec![],
+            clear_args: None,
+        };
         a
     }
 
