@@ -181,9 +181,11 @@ Bump `version` in `Cargo.toml` (via a PR), then push a matching tag:
 git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
 ```
 
-`.github/workflows/release.yml` checks that the tag matches `Cargo.toml`, builds the four
-targets, attaches the tarballs and `SHA256SUMS` to a GitHub release, and records build
-provenance attestations.
+`.github/workflows/release.yml` checks that the tag matches `Cargo.toml` and that its
+commit is on `main`. It then builds the four targets, attaches the tarballs and
+`SHA256SUMS` to a GitHub release, and records build provenance attestations. Actions in
+this workflow are pinned to commit SHAs. `v*` tags are protected by a repository ruleset:
+they cannot be moved, and only admins can create or delete them.
 
 ## License
 
