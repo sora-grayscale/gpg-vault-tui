@@ -53,7 +53,14 @@ pub fn detect() -> Backend {
     if env_set("WAYLAND_DISPLAY")
         && let Some(p) = which("wl-copy")
     {
-        return cmd(p, &[], Some(&["--clear"]));
+        // Without --type, wl-copy guesses the MIME type from the content and
+        // offers an armored message only as application/pgp-encrypted, which
+        // text paste targets (terminals, browsers) don't accept.
+        return cmd(
+            p,
+            &["--type", "text/plain;charset=utf-8"],
+            Some(&["--clear"]),
+        );
     }
     if env_set("DISPLAY") {
         if let Some(p) = which("xclip") {

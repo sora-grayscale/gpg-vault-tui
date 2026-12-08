@@ -194,7 +194,7 @@ CLI 引数のほうが優先される。指定できる引数は `--config <path
 ## 5. クリップボード
 
 - 次の順に探し、最初に見つかったもので `stdin` からコピーする。
-  1. `wl-copy`（`WAYLAND_DISPLAY` があるとき）
+  1. `wl-copy --type text/plain;charset=utf-8`（`WAYLAND_DISPLAY` があるとき。型を指定しないと wl-copy が中身から `application/pgp-encrypted` などと推測し、テキストとして貼り付けられなくなる）
   2. `xclip -selection clipboard` / `xsel -ib`（`DISPLAY` があるとき）
   3. `pbcopy`（macOS）
 - 上のどれも使えなければ **OSC 52** のエスケープシーケンスで端末に送る。SSH 越しでも動く。
