@@ -81,7 +81,10 @@ wait_idle encrypted
 esc
 type_text ":w"
 keys Enter
-wait_for colon-w "OSC 52"
+case "$(uname)" in
+  Darwin) wait_for colon-w "copied via pbcopy" ;;
+  *) wait_for colon-w "OSC 52" ;; # no clipboard tool here: OSC 52 fallback
+esac
 keys o
 wait_for output-to-input "decrypt"
 keys Enter
