@@ -914,6 +914,7 @@ mod tests {
         let mut a = App::new(cfg, gpg);
         a.flash = None;
         // Never touch the real clipboard (or the test's stdout) from tests.
+        // `cat` drains stdin; `true` would exit first and the write could EPIPE.
         a.clipboard = Backend::Command {
             program: "cat".into(),
             args: vec![],
@@ -929,11 +930,6 @@ mod tests {
     }
 
     fn with_result(a: &mut App, kind: OutputKind, text: &str) {
-        a.clipboard = Backend::Command {
-            program: "true".into(),
-            args: Vec::new(),
-            clear_args: None,
-        };
         a.output.text = SecretChars::from_text(text);
         a.output.kind = kind;
         a.anim.start(Kind::Encrypt);
@@ -995,7 +991,8 @@ mod tests {
         assert_eq!(a.flash.as_ref().unwrap().level, Level::Error);
         // :w copies it (with the usual auto-clear), :q leaves
         command(&mut a, "w");
-        assert!(a.flash.as_ref().unwrap().text.contains("clears in"));
+        let f = &a.flash.as_ref().unwrap().text;
+        assert!(f.contains("clears in"), "{f}");
         command(&mut a, "q");
         assert!(a.should_quit);
     }
