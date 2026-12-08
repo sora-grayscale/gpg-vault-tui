@@ -81,7 +81,7 @@ wait_idle encrypted
 esc
 type_text ":w"
 keys Enter
-wait_for colon-w "copied via"
+wait_for colon-w "OSC 52"
 keys o
 wait_for output-to-input "decrypt"
 keys Enter
