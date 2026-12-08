@@ -126,7 +126,7 @@ App actions sit where vim has nothing: `Space` + a key (the status bar lists the
 | `Space ?` / `F1` | `:help` | help |
 | | `:sh` | drop to `$SHELL` for key management (`gpg --import`, `--edit-key`, …) |
 | `ZQ` | `:q` `:q!` | quit |
-| `ZZ` | `:wq` `:x` | copy OUTPUT (save it, if it is a file), then quit |
+| `ZZ` | `:wq` `:x` | copy OUTPUT, then quit (a decrypted file is never saved implicitly: `:w` it first) |
 | `Ctrl+K` (any mode) | | clear everything (works mid-animation; a running gpg finishes but its result is discarded) |
 | `Ctrl+C` (any mode) | | quit |
 | any key, during the animation | | skip to the end |
@@ -198,7 +198,9 @@ What it does:
 - **No disk.** Data goes to gpg over stdin and comes back over stdout. No temp files, no
   history, no logs. Passphrases (loopback mode) travel over an anonymous pipe. The only
   writes are the ones you ask for with `:w` (a file name, or `:w` on a decrypted file);
-  they are created with mode 0600 and never overwrite without `!`.
+  they are created with mode 0600 and never overwrite without `!`. A file name stored in a
+  message is reduced to a plain, non-hidden name (no directories, no leading `.`), and
+  quitting (`ZZ` / `:wq`) never saves a decrypted file for you.
 - **Zeroization (best effort).** The input buffer, the plaintext output, passphrases and
   the buffers that carry data to and from gpg (stdin/stdout) are wiped with [`zeroize`] when cleared, grown or dropped.
   Rust cannot reach the copies made for rendering inside the TUI library, or the

@@ -11,7 +11,7 @@ use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Largest file accepted as INPUT. The armored ciphertext of a 12 MiB photo
@@ -21,6 +21,11 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Longest side of the decoded image kept for the preview. A terminal cell
 /// is two preview pixels high, so this covers very large terminals.
 const PREVIEW_MAX_SIDE: u32 = 480;
+
+/// Decoding limits for images from decrypted messages: a few bytes can
+/// declare a gigantic image, so cap the size and the decoder's memory.
+const DECODE_MAX_SIDE: u32 = 16_384;
+const DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -163,11 +168,15 @@ pub struct Preview {
 
 impl Preview {
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut decoder = ImageReader::new(Cursor::new(bytes))
+        let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
-            .ok()?
-            .into_decoder()
             .ok()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(DECODE_MAX_SIDE);
+        limits.max_image_height = Some(DECODE_MAX_SIDE);
+        limits.max_alloc = Some(DECODE_MAX_ALLOC);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().ok()?;
         let orientation = decoder.orientation().ok();
         let mut img = DynamicImage::from_decoder(decoder).ok()?;
         if let Some(o) = orientation {
@@ -300,15 +309,17 @@ impl Attachment {
     }
 }
 
-/// Keep only the last path component, without control characters, so a
-/// name from a decrypted message can never point outside the current dir.
+/// Keep only the last path component, without control characters or
+/// leading dots, so a name from a decrypted message can never point outside
+/// the current dir or create a hidden dotfile there (`.bash_profile`,
+/// `.envrc`, …: the sender picks both the name and the content).
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = base.chars().filter(|c| !c.is_control()).collect();
-    match clean.trim() {
-        "." | ".." => String::new(),
-        s => s.to_string(),
-    }
+    clean
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end()
+        .to_string()
 }
 
 /// `~/x` → `$HOME/x`.
@@ -396,6 +407,44 @@ mod tests {
         assert_eq!(sniff(b""), FileKind::Other);
     }
 
+    /// A PNG whose header claims `w`×`h` pixels but carries no image data.
+    fn png_header(w: u32, h: u32) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn huge_declared_images_are_not_decoded() {
+        // 60000×60000 RGBA would need ~13 GiB: refused by the limits, quickly
+        let start = std::time::Instant::now();
+        assert!(Preview::decode(&png_header(60_000, 60_000)).is_none());
+        assert!(Preview::decode(&png_header(20_000, 10)).is_none());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // a normal image still decodes
+        assert!(Preview::decode(&png(64, 32, |_, _| [1, 2, 3])).is_some());
+    }
+
     #[test]
     fn preview_keeps_aspect_and_colours() {
         // left half red, right half blue, 2:1
@@ -434,6 +483,10 @@ mod tests {
         assert_eq!(safe_name("../../etc/passwd"), "passwd");
         assert_eq!(safe_name("C:\\x\\photo.jpg"), "photo.jpg");
         assert_eq!(safe_name(".."), "");
+        assert_eq!(safe_name("..."), "");
+        assert_eq!(safe_name(".bash_profile"), "bash_profile");
+        assert_eq!(safe_name("x/. .envrc"), "envrc");
+        assert_eq!(safe_name("photo.v2.jpg"), "photo.v2.jpg");
         assert_eq!(safe_name("a\u{1b}[31mb.png"), "a[31mb.png");
         let a = Attachment::new("", Zeroizing::new(png(1, 1, |_, _| [1, 2, 3])));
         assert_eq!(a.name, "decrypted.png");
