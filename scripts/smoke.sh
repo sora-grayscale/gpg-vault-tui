@@ -79,7 +79,13 @@ keys Enter
 wait_for encrypted "-----END PGP MESSAGE-----"
 wait_idle encrypted
 esc
-keys o
+type_text ":w"
+keys Enter
+case "$(uname)" in
+  Darwin) wait_for colon-w "copied via pbcopy" ;;
+  *) wait_for colon-w "OSC 52" ;; # no clipboard tool here: OSC 52 fallback
+esac
+keys Space o
 wait_for output-to-input "decrypt"
 keys Enter
 wait_for decrypted "smoke テスト 123"
@@ -87,19 +93,26 @@ wait_idle decrypted
 
 # 2. signed message to Bob: passphrase prompt, one wrong try, then success
 keys C-k
-type_text "for bob only"
+# vim editing: fix "BOB" with cw, undo it, redo it
+type_text "for BOB only"
 esc
-keys k
+wait_for normal-mode "[NORMAL]"
+type_text "0wcwbob"
+esc
+type_text "u"
+keys C-r
+wait_for vim-edit "for bob only"
+keys Space k
 wait_for picker2 "recipients"
 type_text "bob"
 keys Enter
 # Signed by gpg's default key (Alice, no passphrase); Bob's key is locked, so
 # the passphrase prompt only appears when decrypting.
-keys s
+keys Space s
 keys Enter
 wait_for encrypted2 "-----END PGP MESSAGE-----"
 wait_idle encrypted2
-keys o
+keys Space o
 keys Enter
 wait_for need-passphrase2 "unlock your secret key"
 type_text "wrong"
@@ -118,9 +131,10 @@ keys C-s
 wait_for corrupt "corrupt"
 wait_idle corrupt
 
-# 4. quit cleanly
+# 4. quit cleanly with the vim command line
 esc
-keys q
+type_text ":q"
+keys Enter
 waited=0
 while tmux has-session -t "$SESSION" 2>/dev/null; do
   sleep 0.2
