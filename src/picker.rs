@@ -20,22 +20,16 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// `keys` is the full keyring; only listable keys are shown.
-    pub fn new(keys: &[Key], preselected: &[String]) -> Self {
+    /// `keys` is the full keyring; only listable keys are shown. Nothing is
+    /// preselected: Enter takes the highlighted key unless Space was used.
+    pub fn new(keys: &[Key]) -> Self {
         let keys: Vec<Key> = keys.iter().filter(|k| k.listable()).cloned().collect();
-        let selected = preselected
-            .iter()
-            .filter(|f| keys.iter().any(|k| &k.fpr == *f && k.usable()))
-            .cloned()
-            .collect();
-        let mut p = Self {
+        Self {
             keys,
             filter: String::new(),
             cursor: 0,
-            selected,
-        };
-        p.clamp();
-        p
+            selected: BTreeSet::new(),
+        }
     }
 
     /// Indices into `keys` that match the filter.
@@ -133,13 +127,13 @@ mod tests {
 
     #[test]
     fn hides_unlistable_keys() {
-        let p = Picker::new(&keys(), &[]);
+        let p = Picker::new(&keys());
         assert_eq!(p.keys.len(), 3);
     }
 
     #[test]
     fn filter_and_confirm_current() {
-        let mut p = Picker::new(&keys(), &[]);
+        let mut p = Picker::new(&keys());
         for c in "bob".chars() {
             p.type_char(c);
         }
@@ -152,7 +146,7 @@ mod tests {
 
     #[test]
     fn multi_select_skips_expired() {
-        let mut p = Picker::new(&keys(), &[]);
+        let mut p = Picker::new(&keys());
         p.toggle(); // alice
         p.down();
         p.toggle(); // bob
@@ -171,7 +165,7 @@ mod tests {
 
     #[test]
     fn expired_cannot_be_confirmed_alone() {
-        let mut p = Picker::new(&keys(), &[]);
+        let mut p = Picker::new(&keys());
         p.type_char('c');
         p.type_char('a');
         p.type_char('r');
@@ -179,8 +173,17 @@ mod tests {
     }
 
     #[test]
-    fn preselection_is_kept() {
-        let p = Picker::new(&keys(), &["BBBB2222".into(), "CCCC3333".into()]);
-        assert_eq!(p.selected.len(), 1);
+    fn enter_takes_highlighted_key_after_filtering() {
+        let mut p = Picker::new(&keys());
+        for c in "bob".chars() {
+            p.type_char(c);
+        }
+        match p.confirm() {
+            PickerResult::Confirm(k) => {
+                let f: Vec<_> = k.iter().map(|k| k.fpr.as_str()).collect();
+                assert_eq!(f, ["BBBB2222"]);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

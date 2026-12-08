@@ -141,6 +141,7 @@ What it does not do:
 ```sh
 cargo test          # unit tests + integration tests against a real gpg in temp keyrings
 cargo clippy --all-targets
+scripts/smoke.sh    # end-to-end: drives the real TUI in tmux (needs tmux), after cargo build --release
 ```
 
 The integration tests generate throwaway ed25519/cv25519 keys in a temporary
