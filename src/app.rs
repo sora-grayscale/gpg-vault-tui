@@ -15,12 +15,9 @@ use crate::editor::Editor;
 use crate::gpg::{self, EncryptRequest, Failure, Gpg, GpgError, Key, Pinentry, SigStatus};
 use crate::picker::{Picker, PickerResult};
 use crate::secret::SecretChars;
+use crate::vim::{self, Vim};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputMode {
-    Insert,
-    Normal,
-}
+pub use crate::vim::Mode as InputMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipient {
@@ -140,7 +137,8 @@ pub struct App {
     pub cfg: Config,
     pub gpg: Gpg,
     pub editor: Editor,
-    pub input_mode: InputMode,
+    /// Vim state of the INPUT pane (mode, register, undo history).
+    pub vim: Vim,
     pub mode: Mode,
     pub mode_override: bool,
     pub recipients: Vec<Recipient>,
@@ -157,6 +155,12 @@ pub struct App {
     pub waiting_pinentry: bool,
     pub should_quit: bool,
     pub suspend: Option<Suspend>,
+    /// vim-style `:` command line (NORMAL mode), while it is open.
+    pub cmdline: Option<String>,
+    /// First `Z` of `ZZ` / `ZQ` was pressed.
+    pending_z: bool,
+    /// `Space` was pressed in NORMAL mode: the next key is an app action.
+    pub pending_leader: bool,
     clipboard: Backend,
     clipboard_clear_at: Option<Instant>,
     job_kind: Option<Kind>,
@@ -196,7 +200,7 @@ impl App {
             sign: cfg.gpg.sign,
             gpg,
             editor: Editor::new(),
-            input_mode: InputMode::Insert,
+            vim: Vim::new(),
             mode: Mode::Encrypt,
             mode_override: false,
             recipients: Vec::new(),
@@ -210,6 +214,9 @@ impl App {
             waiting_pinentry: false,
             should_quit: false,
             suspend: None,
+            cmdline: None,
+            pending_z: false,
+            pending_leader: false,
             clipboard: clipboard::detect(),
             clipboard_clear_at: None,
             job_kind: None,
@@ -324,7 +331,7 @@ impl App {
         if self.anim.is_busy() {
             return;
         }
-        self.input_mode = InputMode::Insert;
+        self.vim.enter_insert(&self.editor);
         if !self.editor.insert_str(s) {
             self.flash("input truncated at 1 MiB", Level::Warn);
         }
@@ -358,88 +365,108 @@ impl App {
             self.after_anim_change();
             return;
         }
-        if ctrl {
-            if k.code == KeyCode::Char('s') {
-                self.run();
-            }
+        if self.cmdline.is_some() {
+            return self.on_cmdline_key(k);
+        }
+        if ctrl && k.code == KeyCode::Char('s') {
+            self.run();
             return;
         }
-        match self.input_mode {
-            InputMode::Insert => self.on_insert_key(k),
-            InputMode::Normal => self.on_normal_key(k),
-        }
+        self.on_editor_key(k);
     }
 
-    fn on_insert_key(&mut self, k: KeyEvent) {
-        let e = &mut self.editor;
-        let mut changed = false;
-        match k.code {
-            KeyCode::Esc => self.input_mode = InputMode::Normal,
-            KeyCode::Enter => {
-                changed = true;
-                if !e.insert_char('\n') {
-                    self.flash("input is limited to 1 MiB", Level::Warn);
-                }
-            }
-            KeyCode::Char(c) => {
-                changed = true;
-                if !e.insert_char(c) {
-                    self.flash("input is limited to 1 MiB", Level::Warn);
-                }
-            }
-            KeyCode::Backspace => {
-                e.backspace();
-                changed = true;
-            }
-            KeyCode::Delete => {
-                e.delete();
-                changed = true;
-            }
-            KeyCode::Left => e.left(),
-            KeyCode::Right => e.right(),
-            KeyCode::Up => e.up(),
-            KeyCode::Down => e.down(),
-            KeyCode::Home => e.home(),
-            KeyCode::End => e.end(),
-            _ => {}
+    pub fn input_mode(&self) -> InputMode {
+        self.vim.mode
+    }
+
+    /// Keys for the INPUT pane: Vim first; in NORMAL mode, keys Vim leaves
+    /// alone are app actions.
+    fn on_editor_key(&mut self, k: KeyEvent) {
+        if std::mem::take(&mut self.pending_leader) {
+            return self.on_leader_key(k);
         }
-        if changed {
+        if std::mem::take(&mut self.pending_z) {
+            match k.code {
+                KeyCode::Char('Z') => return self.write_quit(),
+                KeyCode::Char('Q') => {
+                    self.should_quit = true;
+                    return;
+                }
+                _ => {} // not ZZ/ZQ: handle the key normally
+            }
+        }
+        let out = self.vim.handle(&mut self.editor, k);
+        if let Some(m) = out.message {
+            let level = if m == vim::MSG_LIMIT {
+                Level::Warn
+            } else {
+                Level::Info
+            };
+            self.flash(m, level);
+        }
+        if out.changed {
             self.on_input_changed();
         }
+        if !out.handled && self.vim.mode == InputMode::Normal {
+            self.on_app_key(k);
+        }
     }
 
-    fn on_normal_key(&mut self, k: KeyEvent) {
+    /// NORMAL-mode keys that Vim doesn't use.
+    fn on_app_key(&mut self, k: KeyEvent) {
         match k.code {
-            KeyCode::Char('i') | KeyCode::Char('a') => self.input_mode = InputMode::Insert,
+            KeyCode::Char(':') => self.cmdline = Some(String::new()),
+            KeyCode::Char('Z') => self.pending_z = true,
+            KeyCode::Char(' ') => self.pending_leader = true,
             KeyCode::Enter => self.run(),
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.mode = self.mode.toggled();
-                self.mode_override = true;
-            }
-            KeyCode::Char('k') => self.open_picker(false),
-            KeyCode::Char('s') => {
-                self.sign = !self.sign;
-                self.flash(
-                    if self.sign {
-                        "signing: on"
-                    } else {
-                        "signing: off"
-                    },
-                    Level::Info,
-                );
-            }
-            KeyCode::Char('y') => self.copy_output(),
-            KeyCode::Char('o') => self.output_to_input(),
-            KeyCode::Char('!') => self.suspend = Some(Suspend::Shell),
-            KeyCode::Char('?') => self.overlay = Overlay::Help,
-            KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Up => self.output_scroll = self.output_scroll.saturating_sub(1),
-            KeyCode::Down => self.output_scroll += 1,
+            KeyCode::Tab | KeyCode::BackTab => self.toggle_mode(),
             KeyCode::PageUp => self.output_scroll = self.output_scroll.saturating_sub(10),
             KeyCode::PageDown => self.output_scroll += 10,
-            KeyCode::Home => self.output_scroll = 0,
+            KeyCode::F(1) => self.overlay = Overlay::Help,
             _ => {}
         }
+    }
+
+    /// `Space` + key.
+    fn on_leader_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Char('k') => self.open_picker(false),
+            KeyCode::Char('s') => self.toggle_sign(),
+            KeyCode::Char('y') => {
+                self.copy_output();
+            }
+            KeyCode::Char('o') => self.output_to_input(),
+            KeyCode::Char('m') => self.toggle_mode(),
+            KeyCode::Char('j') => self.output_scroll += 1,
+            KeyCode::Char('J') => self.output_scroll += 10,
+            KeyCode::Char('K') => self.output_scroll = self.output_scroll.saturating_sub(10),
+            KeyCode::Char('g') => self.output_scroll = 0,
+            KeyCode::Char('?') => self.overlay = Overlay::Help,
+            KeyCode::Char('!') => self.suspend = Some(Suspend::Shell),
+            KeyCode::Esc => {}
+            KeyCode::Char(c) => self.flash(
+                format!("<Space>{c} is not mapped (<Space>? for help)"),
+                Level::Warn,
+            ),
+            _ => {}
+        }
+    }
+
+    fn toggle_mode(&mut self) {
+        self.mode = self.mode.toggled();
+        self.mode_override = true;
+    }
+
+    fn toggle_sign(&mut self) {
+        self.sign = !self.sign;
+        self.flash(
+            if self.sign {
+                "signing: on"
+            } else {
+                "signing: off"
+            },
+            Level::Info,
+        );
     }
 
     fn on_input_changed(&mut self) {
@@ -453,6 +480,8 @@ impl App {
     }
 
     fn clear_all(&mut self) {
+        self.cmdline = None;
+        self.pending_z = false;
         self.editor.clear();
         self.output = Output::empty();
         self.anim.cancel();
@@ -463,7 +492,9 @@ impl App {
         self.mode = Mode::Encrypt;
         self.output_scroll = 0;
         self.input_scroll = 0;
-        self.input_mode = InputMode::Insert;
+        self.pending_leader = false;
+        // Also wipes the yank register and undo history (they hold input text).
+        self.vim.reset();
         self.flash("cleared", Level::Info);
     }
 
@@ -473,6 +504,7 @@ impl App {
             return;
         }
         let text = self.output.text.to_string();
+        self.vim.checkpoint(&self.editor);
         self.editor.set_text(&text);
         self.editor.move_to_start();
         self.input_scroll = 0;
@@ -489,10 +521,15 @@ impl App {
 
     // ------------------------------------------------------------ clipboard
 
-    fn copy_output(&mut self) {
-        if self.output.kind == OutputKind::Empty || !matches!(self.anim.phase, Phase::Done) {
+    fn has_result(&self) -> bool {
+        self.output.kind != OutputKind::Empty && matches!(self.anim.phase, Phase::Done)
+    }
+
+    /// Copy OUTPUT to the clipboard. Returns true if something was copied.
+    fn copy_output(&mut self) -> bool {
+        if !self.has_result() {
             self.flash("nothing to copy", Level::Warn);
-            return;
+            return false;
         }
         let text = self.output.text.to_string();
         match clipboard::copy(&self.clipboard, text.as_bytes()) {
@@ -505,6 +542,8 @@ impl App {
                 }
                 let level = if failed { Level::Error } else { Level::Warn };
                 self.flash_for(msg, level, 8);
+                // :wq must not quit when the copy surely went nowhere.
+                !failed
             }
             Ok(()) => {
                 let secs = self.cfg.clipboard.clear_after_sec;
@@ -519,8 +558,87 @@ impl App {
                 } else {
                     self.flash(format!("copied via {}", self.clipboard.name()), Level::Info);
                 }
+                true
             }
-            Err(e) => self.flash(format!("copy failed: {e}"), Level::Error),
+            Err(e) => {
+                self.flash(format!("copy failed: {e}"), Level::Error);
+                false
+            }
+        }
+    }
+
+    // ----------------------------------------------------- vim command line
+
+    fn on_cmdline_key(&mut self, k: KeyEvent) {
+        let Some(line) = self.cmdline.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => self.cmdline = None,
+            KeyCode::Enter => {
+                let cmd = self.cmdline.take().unwrap_or_default();
+                self.run_command(&cmd);
+            }
+            KeyCode::Backspace => {
+                if line.pop().is_none() {
+                    self.cmdline = None;
+                }
+            }
+            KeyCode::Char(c) => line.push(c),
+            _ => {}
+        }
+    }
+
+    /// Execute a `:` command. Nothing is ever written to disk: `:w` copies
+    /// OUTPUT to the clipboard instead.
+    pub fn run_command(&mut self, cmd: &str) {
+        match cmd.trim() {
+            "" => {}
+            "q" | "q!" | "quit" | "quit!" | "qa" | "qa!" | "qall" | "qall!" => {
+                self.should_quit = true
+            }
+            "w" | "w!" | "write" => {
+                self.copy_output();
+            }
+            "wq" | "wq!" | "x" | "x!" | "xit" | "exit" | "wqa" | "xa" => self.write_quit(),
+            "run" => self.run(),
+            "recipients" | "rec" => self.open_picker(false),
+            "sign" => self.toggle_sign(),
+            "copy" => {
+                self.copy_output();
+            }
+            "reuse" => self.output_to_input(),
+            "mode" => self.toggle_mode(),
+            "h" | "help" => self.overlay = Overlay::Help,
+            "sh" | "shell" => self.suspend = Some(Suspend::Shell),
+            "u" | "undo" => self.on_editor_key(KeyEvent::from(KeyCode::Char('u'))),
+            "red" | "redo" => {
+                self.on_editor_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+            }
+            other => self.flash(
+                format!("E492: Not an editor command: {other}"),
+                Level::Error,
+            ),
+        }
+    }
+
+    /// `:wq` / `:x` / `ZZ`: copy OUTPUT (if any), then quit.
+    fn write_quit(&mut self) {
+        if !self.has_result() {
+            self.should_quit = true;
+            return;
+        }
+        if self.output.kind == OutputKind::Plaintext && self.cfg.clipboard.clear_after_sec > 0 {
+            // Copied plaintext is wiped from the clipboard on exit, so :wq
+            // would copy and immediately erase it.
+            self.flash(
+                "plaintext is wiped from the clipboard on exit — :w to copy, then :q",
+                Level::Error,
+            );
+            return;
+        }
+        if self.copy_output() {
+            self.should_quit = true;
         }
     }
 
@@ -537,7 +655,7 @@ impl App {
         let picker = Picker::new(&self.keys, !self.recipients.is_empty());
         if picker.keys.is_empty() {
             self.flash(
-                "no encryption keys in keyring — import one via `!`",
+                "no encryption keys in keyring — import one from :sh",
                 Level::Error,
             );
             return;
@@ -832,6 +950,13 @@ mod tests {
         let gpg = Gpg::new(&cfg.gpg.binary);
         let mut a = App::new(cfg, gpg);
         a.flash = None;
+        // Never touch the real clipboard (or the test's stdout) from tests.
+        // `cat` drains stdin; `true` would exit first and the write could EPIPE.
+        a.clipboard = Backend::Command {
+            program: "cat".into(),
+            args: vec![],
+            clear_args: None,
+        };
         a
     }
 
@@ -841,6 +966,119 @@ mod tests {
         }
     }
 
+    fn with_result(a: &mut App, kind: OutputKind, text: &str) {
+        a.output.text = SecretChars::from_text(text);
+        a.output.kind = kind;
+        a.anim.start(Kind::Encrypt);
+        a.anim.skip();
+        a.anim.succeed(text.len());
+        assert_eq!(a.anim.phase, Phase::Done);
+    }
+
+    fn command(a: &mut App, cmd: &str) {
+        a.handle_event(key(KeyCode::Esc));
+        a.handle_event(key(KeyCode::Char(':')));
+        type_str(a, cmd);
+        a.handle_event(key(KeyCode::Enter));
+    }
+
+    #[test]
+    fn colon_wq_typed_in_insert_mode_is_just_text() {
+        let mut a = app();
+        type_str(&mut a, ":wq");
+        assert!(!a.should_quit);
+        assert_eq!(&*a.editor.text(), ":wq");
+    }
+
+    #[test]
+    fn colon_q_quits() {
+        for cmd in ["q", "q!", "qa", "quit"] {
+            let mut a = app();
+            command(&mut a, cmd);
+            assert!(a.should_quit, ":{cmd}");
+        }
+    }
+
+    #[test]
+    fn colon_wq_without_output_just_quits() {
+        let mut a = app();
+        command(&mut a, "wq");
+        assert!(a.should_quit);
+    }
+
+    #[test]
+    fn colon_wq_copies_ciphertext_then_quits() {
+        let mut a = app();
+        with_result(
+            &mut a,
+            OutputKind::Ciphertext,
+            "-----BEGIN PGP MESSAGE-----",
+        );
+        command(&mut a, "x");
+        assert!(a.should_quit);
+        assert!(a.flash.as_ref().unwrap().text.starts_with("copied"));
+    }
+
+    #[test]
+    fn colon_wq_refuses_plaintext_that_would_be_wiped() {
+        let mut a = app();
+        with_result(&mut a, OutputKind::Plaintext, "secret");
+        command(&mut a, "wq");
+        assert!(!a.should_quit);
+        assert_eq!(a.flash.as_ref().unwrap().level, Level::Error);
+        // :w copies it (with the usual auto-clear), :q leaves
+        command(&mut a, "w");
+        let f = &a.flash.as_ref().unwrap().text;
+        assert!(f.contains("clears in"), "{f}");
+        command(&mut a, "q");
+        assert!(a.should_quit);
+    }
+
+    #[test]
+    fn colon_wq_copies_plaintext_when_auto_clear_is_off() {
+        let mut a = app();
+        a.cfg.clipboard.clear_after_sec = 0;
+        with_result(&mut a, OutputKind::Plaintext, "secret");
+        command(&mut a, "wq");
+        assert!(a.should_quit);
+    }
+
+    #[test]
+    fn zz_and_zq() {
+        let mut a = app();
+        a.handle_event(key(KeyCode::Esc));
+        a.handle_event(key(KeyCode::Char('Z')));
+        a.handle_event(key(KeyCode::Char('Q')));
+        assert!(a.should_quit);
+
+        let mut a = app();
+        a.handle_event(key(KeyCode::Esc));
+        a.handle_event(key(KeyCode::Char('Z')));
+        a.handle_event(key(KeyCode::Char('Z')));
+        assert!(a.should_quit);
+
+        // Z followed by another key is not a quit
+        let mut a = app();
+        a.handle_event(key(KeyCode::Esc));
+        a.handle_event(key(KeyCode::Char('Z')));
+        a.handle_event(key(KeyCode::Char('i')));
+        assert!(!a.should_quit);
+        assert_eq!(a.input_mode(), InputMode::Insert);
+    }
+
+    #[test]
+    fn unknown_command_and_escape() {
+        let mut a = app();
+        command(&mut a, "foo");
+        assert!(!a.should_quit);
+        assert!(a.flash.as_ref().unwrap().text.starts_with("E492"));
+        a.handle_event(key(KeyCode::Char(':')));
+        type_str(&mut a, "q");
+        a.handle_event(key(KeyCode::Esc));
+        assert!(a.cmdline.is_none());
+        assert!(!a.should_quit);
+    }
+
     #[test]
     fn typing_q_in_insert_mode_does_not_quit() {
         let mut a = app();
@@ -848,9 +1086,78 @@ mod tests {
         assert!(!a.should_quit);
         assert_eq!(&*a.editor.text(), "quit?");
         a.handle_event(key(KeyCode::Esc));
-        assert_eq!(a.input_mode, InputMode::Normal);
+        assert_eq!(a.input_mode(), InputMode::Normal);
+        // `q` is not quit in NORMAL either (Vim: macro recording, unused)
         a.handle_event(key(KeyCode::Char('q')));
+        assert!(!a.should_quit);
+        command(&mut a, "q");
         assert!(a.should_quit);
+    }
+
+    #[test]
+    fn vim_editing_goes_through_the_app() {
+        let mut a = app();
+        type_str(&mut a, "hello world");
+        a.handle_event(key(KeyCode::Esc));
+        type_str(&mut a, "0dw");
+        assert_eq!(&*a.editor.text(), "world");
+        type_str(&mut a, "u");
+        assert_eq!(&*a.editor.text(), "hello world");
+        command(&mut a, "redo");
+        assert_eq!(&*a.editor.text(), "world");
+        command(&mut a, "undo");
+        assert_eq!(&*a.editor.text(), "hello world");
+        // yank stays in the app; Ctrl+K wipes it with the rest
+        type_str(&mut a, "yy");
+        a.handle_event(ctrl('k'));
+        assert_eq!(a.input_mode(), InputMode::Insert);
+        a.handle_event(key(KeyCode::Esc));
+        type_str(&mut a, "p");
+        assert!(a.editor.is_empty());
+    }
+
+    #[test]
+    fn space_leader_runs_app_actions() {
+        let mut a = app();
+        a.handle_event(key(KeyCode::Esc));
+        let sign = a.sign;
+        type_str(&mut a, " s");
+        assert_ne!(a.sign, sign);
+        assert!(!a.pending_leader);
+        // `s` alone is Vim's substitute, not signing
+        type_str(&mut a, "s");
+        assert_eq!(a.input_mode(), InputMode::Insert);
+        a.handle_event(key(KeyCode::Esc));
+        type_str(&mut a, " k");
+        // no gpg in tests, so the picker reports an empty keyring
+        assert!(
+            a.flash
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("no encryption keys")
+        );
+        type_str(&mut a, " z");
+        assert_eq!(a.flash.as_ref().unwrap().level, Level::Warn);
+        // after an operator, Space is a motion, not the leader
+        type_str(&mut a, "ix");
+        a.handle_event(key(KeyCode::Esc));
+        type_str(&mut a, "d ");
+        assert!(!a.pending_leader);
+        assert!(a.editor.is_empty());
+    }
+
+    #[test]
+    fn colon_commands_for_app_actions() {
+        let mut a = app();
+        let sign = a.sign;
+        command(&mut a, "sign");
+        assert_ne!(a.sign, sign);
+        let mode = a.mode;
+        command(&mut a, "mode");
+        assert_ne!(a.mode, mode);
+        command(&mut a, "help");
+        assert!(matches!(a.overlay, Overlay::Help));
     }
 
     #[test]
