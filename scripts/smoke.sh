@@ -79,9 +79,13 @@ keys Enter
 wait_for encrypted "-----END PGP MESSAGE-----"
 wait_idle encrypted
 esc
-# No clipboard tool here: OSC 52 must not be reported as a confirmed copy.
+# macOS has pbcopy. Elsewhere no clipboard tool is visible here, so OSC 52
+# must not be reported as a confirmed copy.
 keys y
-wait_for copy-osc52 "sent via OSC 52 (unconfirmed)"
+case "$(uname)" in
+  Darwin) wait_for copy "copied via pbcopy" ;;
+  *) wait_for copy "sent via OSC 52 (unconfirmed)" ;;
+esac
 keys o
 wait_for output-to-input "decrypt"
 keys Enter
