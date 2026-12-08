@@ -79,7 +79,7 @@ The editor is modal, like vim. You start in **INSERT** mode, where keys type tex
 | `y` | NORMAL | copy OUTPUT |
 | `o` | NORMAL | move OUTPUT into INPUT (encrypt → decrypt round trip) |
 | `↑↓ PgUp PgDn` | NORMAL | scroll OUTPUT |
-| `Ctrl+K` | any | clear everything |
+| `Ctrl+K` | any | clear everything (also cancels a running job) |
 | `!` | NORMAL | drop to `$SHELL` for key management (`gpg --import`, `--edit-key`, …) |
 | `?` | NORMAL | help |
 | `q` / `Ctrl+C` | NORMAL / any | quit |
