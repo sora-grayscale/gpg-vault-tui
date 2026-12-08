@@ -60,6 +60,8 @@ wait_for() {
 wait_idle() { wait_for "$1-idle" "▮▮▮▮"; }
 
 keys() { tmux send-keys -t "$SESSION" "$@"; sleep 0.25; }
+# A lone ESC followed too quickly by a key can be read as Alt+key: wait longer.
+esc() { tmux send-keys -t "$SESSION" Escape; sleep 0.6; }
 type_text() { tmux send-keys -t "$SESSION" -l "$1"; sleep 0.25; }
 paste() { printf '%s' "$1" | tmux load-buffer -; tmux paste-buffer -p -t "$SESSION"; sleep 0.25; }
 
@@ -76,7 +78,7 @@ type_text "alice"
 keys Enter
 wait_for encrypted "-----END PGP MESSAGE-----"
 wait_idle encrypted
-keys Escape
+esc
 keys o
 wait_for output-to-input "decrypt"
 keys Enter
@@ -86,7 +88,7 @@ wait_idle decrypted
 # 2. signed message to Bob: passphrase prompt, one wrong try, then success
 keys C-k
 type_text "for bob only"
-keys Escape
+esc
 keys k
 wait_for picker2 "recipients"
 type_text "bob"
@@ -117,7 +119,7 @@ wait_for corrupt "corrupt"
 wait_idle corrupt
 
 # 4. quit cleanly
-keys Escape
+esc
 keys q
 waited=0
 while tmux has-session -t "$SESSION" 2>/dev/null; do

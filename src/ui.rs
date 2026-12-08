@@ -496,12 +496,11 @@ fn draw_picker(f: &mut Frame, app: &App, theme: &Theme) {
     }
     let current = match app.recipients.as_slice() {
         [] => String::new(),
-        rs => format!(
-            "now: {} · ",
-            rs.iter()
-                .map(|r| short_uid(&r.label))
-                .collect::<Vec<_>>()
-                .join(", ")
+        [one] => format!("now: {} · Enter keeps it · ", short_uid(&one.label)),
+        [first, rest @ ..] => format!(
+            "now: {} (+{}) · Enter keeps them · ",
+            short_uid(&first.label),
+            rest.len()
         ),
     };
     f.render_widget(

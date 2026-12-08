@@ -342,7 +342,8 @@ impl App {
             Overlay::Passphrase(_) => return self.on_pass_key(k),
             Overlay::None => {}
         }
-        // Ctrl+K always clears, even mid-animation (cancelling a running job).
+        // Ctrl+K always clears, even mid-animation. A running gpg job is not
+        // killed; its result is discarded (run number bumped) and zeroized.
         if ctrl && k.code == KeyCode::Char('k') {
             self.clear_all();
             return;
@@ -354,10 +355,8 @@ impl App {
             return;
         }
         if ctrl {
-            match k.code {
-                KeyCode::Char('s') => self.run(),
-                KeyCode::Char('k') => self.clear_all(),
-                _ => {}
+            if k.code == KeyCode::Char('s') {
+                self.run();
             }
             return;
         }
@@ -521,7 +520,7 @@ impl App {
 
     fn open_picker(&mut self, run_after: bool) {
         self.reload_keys();
-        let picker = Picker::new(&self.keys);
+        let picker = Picker::new(&self.keys, !self.recipients.is_empty());
         if picker.keys.is_empty() {
             self.flash(
                 "no encryption keys in keyring — import one via `!`",
