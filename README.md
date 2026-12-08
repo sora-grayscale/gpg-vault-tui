@@ -49,7 +49,30 @@ It is a demo / learning / screencast tool. It does **not** send, store or log an
 
 ## Install
 
-Requires GnuPG ≥ 2.2 (`gpg` on `PATH`) and Rust ≥ 1.88.
+Requires GnuPG ≥ 2.2 (`gpg` on `PATH`).
+
+### Prebuilt binaries
+
+[GitHub Releases](https://github.com/sora-grayscale/gpg-vault-tui/releases) has builds for
+Linux (x86_64 / aarch64, static musl) and macOS (Apple Silicon / Intel):
+
+```sh
+# pick your target: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl,
+#                   aarch64-apple-darwin, x86_64-apple-darwin
+V=v0.1.0 T=x86_64-unknown-linux-musl
+curl -LO "https://github.com/sora-grayscale/gpg-vault-tui/releases/download/$V/gpg-vault-tui-$V-$T.tar.gz"
+curl -LO "https://github.com/sora-grayscale/gpg-vault-tui/releases/download/$V/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS        # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+gh attestation verify "gpg-vault-tui-$V-$T.tar.gz" --repo sora-grayscale/gpg-vault-tui   # optional: build provenance
+tar xzf "gpg-vault-tui-$V-$T.tar.gz" && install "gpg-vault-tui-$V-$T/gpg-vault-tui" ~/.local/bin/
+```
+
+The macOS binaries are not notarized. If you downloaded with a browser, clear the
+quarantine flag: `xattr -d com.apple.quarantine gpg-vault-tui`.
+
+### From source
+
+Requires Rust ≥ 1.88.
 
 ```sh
 cargo install --git https://github.com/sora-grayscale/gpg-vault-tui
@@ -149,6 +172,18 @@ is a tick-driven state machine (`Idle → Scrambling → Revealing → Done | Fa
 pure frame functions. The tests check transitions, width preservation, seed
 reproducibility and that the last frame shows the real text. They do not check how the
 glyphs look.
+
+### Releasing
+
+Bump `version` in `Cargo.toml` (via a PR), then push a matching tag:
+
+```sh
+git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` checks that the tag matches `Cargo.toml`, builds the four
+targets, attaches the tarballs and `SHA256SUMS` to a GitHub release, and records build
+provenance attestations.
 
 ## License
 
